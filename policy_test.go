@@ -73,6 +73,26 @@ var _ = Describe("DNS policy", func() {
 		Expect(err).NotTo(HaveOccurred())
 	})
 
+	It("allows only configured IPv4 link-local subranges", func(ctx SpecContext) {
+		policy, err := sync.ParsePolicy(strings.NewReader(policyYAML))
+		Expect(err).NotTo(HaveOccurred())
+		resolver.LookupNetIPReturns([]netip.Addr{netip.MustParseAddr("169.254.10.20")}, nil)
+		_, err = sync.Resolve(ctx, policy, resolver, sync.DNSOptions{})
+		Expect(err).To(MatchError(ContainSubstring("169.254.10.20")))
+
+		opts := sync.DNSOptions{PrivateCIDRs: []netip.Prefix{netip.MustParsePrefix("169.254.10.0/24")}}
+		_, err = sync.Resolve(ctx, policy, resolver, opts)
+		Expect(err).NotTo(HaveOccurred())
+
+		opts.PrivateCIDRs = []netip.Prefix{netip.MustParsePrefix("169.0.0.0/8")}
+		_, err = sync.Resolve(ctx, policy, resolver, opts)
+		Expect(err).To(MatchError(ContainSubstring("169.254.10.20")))
+
+		opts.PrivateCIDRs = []netip.Prefix{netip.MustParsePrefix("169.254.11.0/24")}
+		_, err = sync.Resolve(ctx, policy, resolver, opts)
+		Expect(err).To(MatchError(ContainSubstring("169.254.10.20")))
+	})
+
 	It("records both hostnames for a shared grant and caches shared failures across orgs", func(ctx SpecContext) {
 		policy, err := sync.ParsePolicy(strings.NewReader(`orgs:
   - name: payments

@@ -77,7 +77,9 @@ authority. The utility uses `go-cfclient/v3` to discover UAA and call CAPI.
 Preview with `./cf-dns-asg-sync --config policy.yml --client-credentials --dry-run`.
 Run without `--dry-run` to apply the plan. Use `--ipv6` only on a foundation with
 IPv6 ASG support. Use `--allow-private-cidr` (repeatable) for intended private
-destinations. Loopback and link-local addresses are never permitted.
+destinations. It can also allow specific IPv4 link-local subranges within
+`169.254.0.0/16`; configure a CIDR no broader than that range. Loopback and
+other non-global addresses remain disallowed.
 
 ## Reconciliation
 
