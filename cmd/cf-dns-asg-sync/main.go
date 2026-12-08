@@ -35,7 +35,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	ipv6 := flags.Bool("ipv6", false, "resolve AAAA records as well as A records")
 	timeout := flags.Duration("timeout", 3*time.Minute, "overall reconciliation timeout")
 	var private []netip.Prefix
-	flags.Func("allow-private-cidr", "allow resolved private addresses within this CIDR (repeatable)", func(value string) error {
+	flags.Func("allow-private-cidr", "allow resolved private or link-local addresses within this CIDR (repeatable)", func(value string) error {
 		p, err := netip.ParsePrefix(value)
 		if err != nil {
 			return err

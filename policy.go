@@ -272,7 +272,9 @@ func Resolve(ctx context.Context, policy Policy, resolver Resolver, opts DNSOpti
 					if addr.Is6() && !opts.IPv6 {
 						continue
 					}
-					if !addr.IsGlobalUnicast() || addr.Zone() != "" || (restricted(addr) && !slices.ContainsFunc(opts.PrivateCIDRs, func(p netip.Prefix) bool { return p.Contains(addr) })) {
+					allowed := slices.ContainsFunc(opts.PrivateCIDRs, func(p netip.Prefix) bool { return p.Contains(addr) })
+					allowedLinkLocal := allowedLinkLocalAddress(addr, opts.PrivateCIDRs)
+					if (!addr.IsGlobalUnicast() && !allowedLinkLocal) || addr.Zone() != "" || (restricted(addr) && !allowed) {
 						return nil, nil, fmt.Errorf("%s resolved to disallowed address %s", g.Hostname, addr)
 					}
 					result.ips = append(result.ips, addr)
@@ -346,5 +348,15 @@ func mergeDescriptions(a, b string) string {
 }
 
 var carrierGradeNAT = netip.MustParsePrefix("100.64.0.0/10")
+var linkLocalIPv4 = netip.MustParsePrefix("169.254.0.0/16")
 
 func restricted(addr netip.Addr) bool { return addr.IsPrivate() || carrierGradeNAT.Contains(addr) }
+
+func allowedLinkLocalAddress(addr netip.Addr, prefixes []netip.Prefix) bool {
+	if !addr.Is4() || !addr.IsLinkLocalUnicast() {
+		return false
+	}
+	return slices.ContainsFunc(prefixes, func(p netip.Prefix) bool {
+		return p.Bits() >= linkLocalIPv4.Bits() && linkLocalIPv4.Contains(p.Addr()) && p.Contains(addr)
+	})
+}
