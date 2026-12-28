@@ -81,6 +81,28 @@ destinations. It can also allow specific IPv4 link-local subranges within
 `169.254.0.0/16`; configure a CIDR no broader than that range. Loopback and
 other non-global addresses remain disallowed.
 
+### DNS probing
+
+The CLI samples each hostname three times per resolver per run and uses the
+union of the returned IPs. Use `--dns-probes` to change the sample count.
+`--dns-resolver` adds a trusted DNS server alongside the system resolver and
+can be repeated. It accepts an IP address (port 53) or `IP:port` (use brackets
+around IPv6 addresses with an explicit port). For a policy that includes
+`ssh.dev.azure.com`, for example:
+
+```sh
+./cf-dns-asg-sync --config policy.yml --client-credentials --dry-run \
+  --dns-probes 3 --dns-resolver 1.1.1.1
+```
+
+DNS caches can return the same answer across samples, and geographically
+distributed services may return different IPs to different resolvers. Probing
+improves coverage but cannot guarantee every IP. Only add resolvers whose
+answers are relevant to your apps: each configured resolver may receive all
+policy hostnames, including internal ones. Probes share a 10-second budget per
+hostname. If any probe fails or returns no usable addresses, the affected org's
+existing ASGs are retained and the command reports the failed probe.
+
 ## Reconciliation
 
 - The utility computes the **minimum** number of ASGs needed across managed
@@ -129,7 +151,8 @@ Use [`ci/pipeline.yml`](ci/pipeline.yml) with `source_uri`, `source_branch`,
 `cf-api`, `cf-client-id`, and `cf-client-secret` through the credential manager.
 Select workers whose task containers see the same DNS view as apps and can
 reach CAPI and UAA. Run one writer per foundation. The example task uses
-IPv4 and public destinations; add flags in `ci/sync.yml` for private or IPv6 use.
+IPv4 and public destinations; add flags in `ci/sync.yml` for additional DNS
+resolvers, private destinations, or IPv6.
 
 ## Develop
 

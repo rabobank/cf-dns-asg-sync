@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -53,6 +52,10 @@ type Grant struct {
 type DNSOptions struct {
 	IPv6         bool
 	PrivateCIDRs []netip.Prefix
+	// Probes is the number of lookups per resolver and hostname. Zero means one.
+	Probes int
+	// AdditionalProbes are queried alongside the resolver passed to Resolve.
+	AdditionalProbes []DNSProbe
 }
 
 type Rule struct {
@@ -216,15 +219,21 @@ func deriveGrant(g Grant) (Grant, []Rule, error) {
 }
 
 func Resolve(ctx context.Context, policy Policy, resolver Resolver, opts DNSOptions) ([]ResolvedOrg, error) {
+	if opts.Probes < 0 {
+		return nil, errors.New("DNS probe count must be positive (or zero for the default)")
+	}
+	probes := []DNSProbe{{Name: "default resolver", Resolver: resolver}}
+	for _, probe := range opts.AdditionalProbes {
+		if probe.Name == "" || probe.Resolver == nil {
+			return nil, errors.New("each additional DNS probe requires a name and a resolver")
+		}
+		probes = append(probes, probe)
+	}
 	flat, named, err := splitDefaults(policy.Defaults)
 	if err != nil {
 		return nil, fmt.Errorf("defaults: %w", err)
 	}
-	type lookup struct {
-		ips []netip.Addr
-		err error
-	}
-	cache := map[string]lookup{}
+	cache := map[string]dnsLookup{}
 	resolve := func(org *ResolvedOrg, grants []Grant) (running, staging []Rule, err error) {
 		for _, grant := range grants {
 			if err := ctx.Err(); err != nil {
@@ -253,34 +262,9 @@ func Resolve(ctx context.Context, policy Policy, resolver Resolver, opts DNSOpti
 			}
 			result, ok := cache[g.Hostname]
 			if !ok {
-				family := "ip4"
-				if opts.IPv6 {
-					family = "ip"
-				}
-				lookupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-				answers, err := resolver.LookupNetIP(lookupCtx, family, g.Hostname)
-				cancel()
-				if err := ctx.Err(); err != nil {
-					return nil, nil, err
-				}
+				result, err = lookupDNS(ctx, g.Hostname, probes, opts)
 				if err != nil {
-					answers = nil
-				} // Ignore partial answers on failure.
-				result.err = err
-				for _, addr := range answers {
-					addr = addr.Unmap()
-					if addr.Is6() && !opts.IPv6 {
-						continue
-					}
-					allowed := slices.ContainsFunc(opts.PrivateCIDRs, func(p netip.Prefix) bool { return p.Contains(addr) })
-					allowedLinkLocal := allowedLinkLocalAddress(addr, opts.PrivateCIDRs)
-					if (!addr.IsGlobalUnicast() && !allowedLinkLocal) || addr.Zone() != "" || (restricted(addr) && !allowed) {
-						return nil, nil, fmt.Errorf("%s resolved to disallowed address %s", g.Hostname, addr)
-					}
-					result.ips = append(result.ips, addr)
-				}
-				if result.err == nil && len(result.ips) == 0 {
-					result.err = errors.New("no usable addresses")
+					return nil, nil, err
 				}
 				cache[g.Hostname] = result
 			}

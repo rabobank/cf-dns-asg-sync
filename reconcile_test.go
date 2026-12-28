@@ -481,7 +481,7 @@ orgs:
 		Expect(cf.DeleteGroupCallCount()).To(Equal(1))
 	})
 
-	DescribeTable("retains an affected org on DNS failure and still syncs healthy orgs",
+	DescribeTable("retains an affected org on an additional DNS probe failure and still syncs healthy orgs",
 		func(ctx SpecContext, lookupErr error, problem string) {
 			cf.FindOrgCalls(func(_ context.Context, name string) (string, error) { return name + "-guid", nil })
 			cf.ListSpacesCalls(func(_ context.Context, org string) ([]sync.Space, error) {
@@ -505,16 +505,17 @@ orgs:
 			Expect(err).NotTo(HaveOccurred())
 			Expect(sync.Reconcile(ctx, cf, orgs[:1], false, io.Discard)).To(Succeed())
 
-			resolver.LookupNetIPCalls(func(_ context.Context, _, host string) ([]netip.Addr, error) {
+			other := &asgsyncfakes.FakeResolver{}
+			other.LookupNetIPCalls(func(_ context.Context, _, host string) ([]netip.Addr, error) {
 				if host == "payments.example.org." {
 					return nil, lookupErr
 				}
 				return []netip.Addr{netip.MustParseAddr("192.0.2.3")}, nil
 			})
-			orgs, err = sync.Resolve(ctx, policy, resolver, sync.DNSOptions{})
+			orgs, err = sync.Resolve(ctx, policy, resolver, sync.DNSOptions{AdditionalProbes: []sync.DNSProbe{{Name: "secondary", Resolver: other}}})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(sync.Reconcile(ctx, cf, orgs, false, io.Discard)).To(MatchError(And(
-				ContainSubstring("payments.example.org"), ContainSubstring(problem),
+				ContainSubstring("payments.example.org"), ContainSubstring("secondary, probe 1"), ContainSubstring(problem),
 				ContainSubstring("2 previously applied IPs"), ContainSubstring("192.0.2.1,192.0.2.2"),
 			)))
 			Expect(existing).To(HaveLen(2))
