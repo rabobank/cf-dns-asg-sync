@@ -33,7 +33,21 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	prune := flags.Bool("prune-existing-asgs", false, "remove unused existing ASG bindings in managed spaces and delete unbound groups")
 	credentials := flags.Bool("client-credentials", false, "use CF_USERNAME and CF_PASSWORD as a UAA client ID and secret")
 	ipv6 := flags.Bool("ipv6", false, "resolve AAAA records as well as A records")
+	dnsProbes := flags.Int("dns-probes", 3, "number of lookups per hostname and DNS resolver")
 	timeout := flags.Duration("timeout", 3*time.Minute, "overall reconciliation timeout")
+	var extraProbes []sync.DNSProbe
+	seenServers := map[string]bool{}
+	flags.Func("dns-resolver", "also query this DNS server (IP or IP:port, repeatable)", func(value string) error {
+		probe, err := dnsServerProbe(value)
+		if err != nil {
+			return err
+		}
+		if !seenServers[probe.Name] {
+			seenServers[probe.Name] = true
+			extraProbes = append(extraProbes, probe)
+		}
+		return nil
+	})
 	var private []netip.Prefix
 	flags.Func("allow-private-cidr", "allow resolved private or link-local addresses within this CIDR (repeatable)", func(value string) error {
 		p, err := netip.ParsePrefix(value)
@@ -52,6 +66,9 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if *path == "" || flags.NArg() != 0 || *timeout <= 0 {
 		return fmt.Errorf("provide --config and a positive --timeout; see --help")
 	}
+	if *dnsProbes <= 0 {
+		return errors.New("--dns-probes must be positive")
+	}
 	f, err := os.Open(*path)
 	if err != nil {
 		return err
@@ -68,5 +85,29 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return sync.SyncWithOptions(ctx, cf, policy, resolver, sync.DNSOptions{IPv6: *ipv6, PrivateCIDRs: private}, sync.SyncOptions{DryRun: *dryRun, PruneExistingASGs: *prune}, out)
+	dnsOptions := sync.DNSOptions{IPv6: *ipv6, PrivateCIDRs: private, Probes: *dnsProbes, AdditionalProbes: extraProbes}
+	return sync.SyncWithOptions(ctx, cf, policy, resolver, dnsOptions, sync.SyncOptions{DryRun: *dryRun, PruneExistingASGs: *prune}, out)
+}
+
+func dnsServerProbe(value string) (sync.DNSProbe, error) {
+	server, err := netip.ParseAddrPort(value)
+	if err != nil {
+		addr, addrErr := netip.ParseAddr(value)
+		if addrErr != nil {
+			return sync.DNSProbe{}, fmt.Errorf("expected a DNS server IP or IP:port, got %q", value)
+		}
+		server = netip.AddrPortFrom(addr, 53)
+	}
+	if server.Port() == 0 {
+		return sync.DNSProbe{}, errors.New("DNS server port must be nonzero")
+	}
+	address := server.String()
+	return sync.DNSProbe{Name: address, Resolver: &net.Resolver{
+		PreferGo:     true,
+		StrictErrors: true,
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, network, address)
+		},
+	}}, nil
 }

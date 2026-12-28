@@ -63,6 +63,68 @@ var _ = Describe("DNS policy", func() {
 		Expect(orgs[0].RulesFor("dev")).To(HaveLen(5))
 	})
 
+	It("shares the deduplicated union of DNS probes across orgs and spaces", func(ctx SpecContext) {
+		policy, err := sync.ParsePolicy(strings.NewReader(`orgs:
+  - name: first
+    allow: [{hostname: ssh.dev.azure.com, protocol: tcp, ports: [22]}]
+    spaces:
+      - name: build
+        allow: [{hostname: SSH.dev.azure.com., protocol: tcp, ports: [22]}]
+  - name: second
+    allow: [{hostname: ssh.dev.azure.com, protocol: tcp, ports: [22]}]
+`))
+		Expect(err).NotTo(HaveOccurred())
+		other := &asgsyncfakes.FakeResolver{}
+		a := netip.MustParseAddr("192.0.2.1")
+		b := netip.MustParseAddr("192.0.2.2")
+		c := netip.MustParseAddr("2001:db8::1")
+		resolver.LookupNetIPReturnsOnCall(0, []netip.Addr{a}, nil)
+		resolver.LookupNetIPReturnsOnCall(1, []netip.Addr{a, b}, nil)
+		other.LookupNetIPReturns([]netip.Addr{netip.MustParseAddr("::ffff:192.0.2.1"), c}, nil)
+		opts := sync.DNSOptions{IPv6: true, Probes: 2, AdditionalProbes: []sync.DNSProbe{{Name: "other", Resolver: other}}}
+		orgs, err := sync.Resolve(ctx, policy, resolver, opts)
+		Expect(err).NotTo(HaveOccurred())
+		for _, source := range []*asgsyncfakes.FakeResolver{resolver, other} {
+			Expect(source.LookupNetIPCallCount()).To(Equal(2))
+			for _, call := range source.LookupNetIPArgs() {
+				Expect(call.Arg2).To(Equal("ip"))
+				Expect(call.Arg3).To(Equal("ssh.dev.azure.com."))
+			}
+		}
+		for _, org := range orgs {
+			Expect(org.DNSFailures).To(BeEmpty())
+			Expect(org.RulesFor("build")).To(Equal([]sync.Rule{
+				{Destination: a.String(), Protocol: "tcp", Port: 22},
+				{Destination: b.String(), Protocol: "tcp", Port: 22},
+				{Destination: c.String(), Protocol: "tcp", Port: 22},
+			}))
+		}
+	})
+
+	It("rejects disallowed addresses from an additional resolver even after a valid answer", func(ctx SpecContext) {
+		policy, err := sync.ParsePolicy(strings.NewReader(policyYAML))
+		Expect(err).NotTo(HaveOccurred())
+		resolver.LookupNetIPReturns([]netip.Addr{netip.MustParseAddr("192.0.2.1")}, nil)
+		other := &asgsyncfakes.FakeResolver{}
+		other.LookupNetIPReturns([]netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil)
+		_, err = sync.Resolve(ctx, policy, resolver, sync.DNSOptions{AdditionalProbes: []sync.DNSProbe{{Name: "other", Resolver: other}}})
+		Expect(err).To(MatchError(ContainSubstring("resolved to disallowed address 10.0.0.1")))
+	})
+
+	It("aborts when the parent context is canceled between probe rounds", func(ctx SpecContext) {
+		policy, err := sync.ParsePolicy(strings.NewReader(policyYAML))
+		Expect(err).NotTo(HaveOccurred())
+		lookupCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		resolver.LookupNetIPCalls(func(context.Context, string, string) ([]netip.Addr, error) {
+			cancel()
+			return []netip.Addr{netip.MustParseAddr("192.0.2.1")}, nil
+		})
+		_, err = sync.Resolve(lookupCtx, policy, resolver, sync.DNSOptions{Probes: 3})
+		Expect(err).To(MatchError(context.Canceled))
+		Expect(resolver.LookupNetIPCallCount()).To(Equal(1))
+	})
+
 	It("rejects private DNS answers unless explicitly allowed", func(ctx SpecContext) {
 		policy, err := sync.ParsePolicy(strings.NewReader(policyYAML))
 		Expect(err).NotTo(HaveOccurred())
